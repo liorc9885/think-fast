@@ -26,8 +26,8 @@ export function OPTIONS(req: NextRequest) {
 // GET /api/v1/leaderboard?board=score|coins|items — top players by high_score,
 // coins, or number of skins owned (named players only;
 // anonymous entries are excluded). Public (no player id
-// required); the response only exposes display_name + high_score, never the
-// player id.
+// required); the response only exposes display_name + the board's value, never
+// the player id.
 export async function GET(req: NextRequest) {
   const origin = req.headers.get('origin');
   const ip = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
@@ -55,20 +55,30 @@ export async function GET(req: NextRequest) {
       .neq('display_name', 'אנונימי');
 
   // score/coins order in the DB; "items" (total skins owned across all four
-  // lists) is a jsonb array length, so it is computed and ranked here.
-  const query =
-    board === 'items'
-      ? named().limit(5000)
-      : named()
-          .gt(board === 'coins' ? 'coins' : 'high_score', 0)
-          .order(board === 'coins' ? 'coins' : 'high_score', { ascending: false })
-          .limit(limit);
-  const { data, error: dbErr } = await query;
-
-  if (dbErr) return error('Database error', 500, origin);
+  // lists) is a jsonb array length, so it is computed and ranked here — over
+  // every named player, read in pages because the API caps rows per request.
+  let data: Record<string, any>[] = [];
+  if (board === 'items') {
+    for (let from = 0; ; ) {
+      const page = await named().order('player_id').range(from, from + 999);
+      if (page.error) return error('Database error', 500, origin);
+      data = data.concat(page.data);
+      from += page.data.length;
+      if (!page.data.length || from >= (page.count ?? 0)) break;
+    }
+  } else {
+    const col = board === 'coins' ? 'coins' : 'high_score';
+    const top = await named()
+      .gt(col, 0)
+      .order(col, { ascending: false })
+      .order('player_id') // stable order for ties, so rows don't swap on refresh
+      .limit(limit);
+    if (top.error) return error('Database error', 500, origin);
+    data = top.data;
+  }
 
   const playerId = getPlayerId(req);
-  const entries = (data || [])
+  const entries = data
     .map((row) => ({
       displayName: row.display_name,
       score: valueOf(row, board as Board),
@@ -93,7 +103,7 @@ export async function GET(req: NextRequest) {
       let rank: number | null = null;
       if (score > 0) {
         if (board === 'items') {
-          rank = (data || []).filter((row) => valueOf(row, 'items') > score).length + 1;
+          rank = data.filter((row) => valueOf(row, 'items') > score).length + 1;
         } else {
           const col = board === 'coins' ? 'coins' : 'high_score';
           const { count } = await named().gt(col, score);
