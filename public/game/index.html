@@ -1066,6 +1066,8 @@ function clampBasket(x) {
 // ── Input ────────────────────────────────────────────────────────────────────
 const keys = {};
 document.addEventListener('keydown', e => {
+  // Leave typing alone (e.g. moving the cursor in the leaderboard name box).
+  if (e.target && e.target.tagName === 'INPUT') return;
   if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
     keys[e.key] = true;
     e.preventDefault();
@@ -3915,6 +3917,10 @@ async function saveDisplayName() {
   }
 }
 
+document.getElementById('leaderboard-name-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !document.getElementById('leaderboard-name-save').disabled) saveDisplayName();
+});
+
 // While the leaderboard is open it refreshes itself every few seconds, so a
 // score/name change (yours or anyone else's) shows up without reopening it.
 const LEADERBOARD_REFRESH_MS = 5000;
@@ -3932,18 +3938,26 @@ function stopLeaderboardPolling() {
   leaderboardTimer = null;
 }
 
+// Only the newest request may render: a slow reply for a previously selected tab
+// (or from before a name save) must not overwrite a newer one.
+let leaderboardRequest = 0;
+
 async function fetchLeaderboard(silent = false) {
+  const request = ++leaderboardRequest;
+  const board = leaderboardBoard;
   const list = document.getElementById('leaderboard-list');
   if (!silent) list.innerHTML = '<div class="leaderboard-empty">טוען...</div>';
   try {
-    const res = await fetch(`${API_BASE}/api/v1/leaderboard?limit=100&board=${leaderboardBoard}`, {
+    const res = await fetch(`${API_BASE}/api/v1/leaderboard?limit=100&board=${board}`, {
       headers: { 'X-Player-Id': getPlayerId() },
     });
     if (!res.ok) throw new Error('bad status ' + res.status);
     const data = await res.json();
+    if (request !== leaderboardRequest) return;
     renderLeaderboard(data.entries || [], data.me || null);
   } catch (e) {
     console.error('[API] טעינת טבלת שיאים נכשלה:', e);
+    if (request !== leaderboardRequest) return;
     if (silent) return; // keep the last good list on a background refresh failure
     list.innerHTML = '<div class="leaderboard-empty">שגיאה בטעינת טבלת השיאים</div>';
   }

@@ -12,8 +12,8 @@ export function OPTIONS(req: NextRequest) {
 }
 
 // POST /api/v1/sessions — record one completed game (the activity record).
-// Also bumps player_progress.high_score when the score beats the stored best
-// (schema groundwork for the future scoreboard; no scoreboard endpoint yet).
+// Also bumps player_progress.high_score (the leaderboard's score) when the score
+// beats the stored best.
 export async function POST(req: NextRequest) {
   const origin = req.headers.get('origin');
   const playerId = getPlayerId(req);
@@ -48,7 +48,12 @@ export async function POST(req: NextRequest) {
 
   // Bump high_score only when beaten. Best-effort: a failure here must not fail
   // the session record itself.
-  let highScore: number | null = null;
+  // A brand-new player's game can end before their first progress save lands,
+  // so make sure the row exists (never touching an existing one).
+  await supabase
+    .from('player_progress')
+    .upsert({ player_id: playerId }, { onConflict: 'player_id', ignoreDuplicates: true });
+
   const { data: prog } = await supabase
     .from('player_progress')
     .select('high_score')
@@ -56,20 +61,20 @@ export async function POST(req: NextRequest) {
     .maybeSingle();
 
   const currentBest = prog?.high_score ?? 0;
-  if (parsed.data.score > currentBest) {
-    const { data: updated } = await supabase
+  const beatenHighScore = parsed.data.score > currentBest;
+  let highScore: number = currentBest;
+  if (beatenHighScore) {
+    // Conditional update: a concurrent, higher score is never overwritten.
+    await supabase
       .from('player_progress')
       .update({ high_score: parsed.data.score })
       .eq('player_id', playerId)
-      .select('high_score')
-      .maybeSingle();
-    highScore = updated?.high_score ?? parsed.data.score;
-  } else {
-    highScore = currentBest;
+      .lt('high_score', parsed.data.score);
+    highScore = parsed.data.score;
   }
 
   return json(
-    { id: session.id, highScore, beatenHighScore: parsed.data.score > currentBest },
+    { id: session.id, highScore, beatenHighScore },
     { status: 201, origin },
   );
 }
