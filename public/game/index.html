@@ -871,6 +871,19 @@ function getPlayerId() {
 }
 getPlayerId(); // resolve identity before anything reads the local shop cache
 
+// What this device knew when the page opened. Anything changed before the server
+// copy arrives is applied on top of the server's data relative to this. With no
+// local copy (new device / wiped storage) the local data is only a few changes on
+// top of defaults and must never replace the server's; that stays true across
+// reloads (SHOP_UNSYNCED_KEY) until the server copy is read once.
+const SHOP_UNSYNCED_KEY = 'thinkFastShopUnsynced';
+const _startCache = safeStorageGet('thinkFastShop');
+const _unsynced = !_startCache || safeStorageGet(SHOP_UNSYNCED_KEY) === '1';
+if (_unsynced) safeStorageSet(SHOP_UNSYNCED_KEY, '1');
+// null = the local copy has unsaved changes on top of real data, so it wins.
+const _startShop = _unsynced ? { coins: 0 }
+  : (_shopDirty ? null : JSON.parse(_startCache));
+
 function apiHeaders() {
   return { 'Content-Type': 'application/json', 'X-Player-Id': getPlayerId() };
 }
@@ -1002,6 +1015,16 @@ function mergeProgress(primary, other) {
   });
   return merged;
 }
+// Server data plus what changed locally since the page opened.
+function applyLocalChanges(remote, local, start) {
+  const merged = mergeProgress(remote, local);
+  merged.coins = Math.max(0, remote.coins + local.coins - (start.coins || 0));
+  ['activeSkin', 'activeBurgerSkin', 'activePizzaSkin', 'activeSaladSkin', 'displayName'].forEach(k => {
+    const before = start[k] || (k === 'displayName' ? null : 'classic');
+    if (local[k] && local[k] !== before) merged[k] = local[k];
+  });
+  return merged;
+}
 window._remoteLoaded = false;
 function loadRemoteProgress() {
   return apiGetProgress().then(remote => {
@@ -1012,7 +1035,11 @@ function loadRemoteProgress() {
       const local = window._currentShop
         ? window._currentShop()
         : JSON.parse(safeStorageGet('thinkFastShop') || 'null');
-      if (local && _shopDirty) {
+      safeStorageRemove(SHOP_UNSYNCED_KEY);
+      if (local && _shopDirty && _startShop) {
+        window._remoteShopData = applyLocalChanges(remote, local, _startShop);
+        window._remoteNeedsPush = true;
+      } else if (local && _shopDirty) {
         console.log('[API] יש שינויים מקומיים שלא נשמרו (מקומי:', local.coins, 'שרת:', remote.coins, ') — שומר מקומיים לשרת');
         window._remoteShopData = mergeProgress(local, remote);
         window._remoteNeedsPush = true;
@@ -1075,6 +1102,10 @@ document.addEventListener('keydown', e => {
 });
 document.addEventListener('keyup', e => {
   keys[e.key] = false;
+});
+// The keyup is never delivered if the window loses focus while a key is held.
+window.addEventListener('blur', () => {
+  keys.ArrowLeft = keys.ArrowRight = false;
 });
 
 canvas.addEventListener('mousemove', e => {
@@ -4059,8 +4090,8 @@ function drawSkinPreviews() {
     bg.addColorStop(0, isLocked ? '#1a1a2e' : '#d4ecf7');
     bg.addColorStop(1, isLocked ? '#0d0a2e' : '#c1dff0');
     pctx.fillStyle = bg;
-    pctx.roundRect(0, 0, pw, ph, 6);
-    pctx.fill();
+    if (pctx.roundRect) { pctx.roundRect(0, 0, pw, ph, 6); pctx.fill(); }
+    else { pctx.fillRect(0, 0, pw, ph); }
 
     const cx = pw / 2, cy = ph * 0.65;
     const bw = 70, bh = 34;
@@ -4425,7 +4456,10 @@ function drawCloud(c) {
   ctx.fillStyle = 'rgba(255,255,255,0.85)';
   ctx.beginPath();
   ctx.arc(c.x,            c.y,           c.r,       0, Math.PI * 2);
+  // moveTo: otherwise the line joining two circles cuts slivers out of the cloud
+  ctx.moveTo(c.x + c.r*1.5, c.y - c.r*0.3);
   ctx.arc(c.x + c.r*0.8, c.y - c.r*0.3, c.r*0.7,   0, Math.PI * 2);
+  ctx.moveTo(c.x - c.r*0.2, c.y - c.r*0.2);
   ctx.arc(c.x - c.r*0.8, c.y - c.r*0.2, c.r*0.6,   0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
@@ -6049,6 +6083,7 @@ function update() {
   }
 
   burgers = burgers.filter(b => {
+    if (!running) return true; // game over earlier in this frame
     b.wobble += b.wobbleSpeed;
     b.x += Math.sin(b.wobble) * 0.8;
     b.y += b.speed;
@@ -6068,7 +6103,7 @@ function update() {
         missCount++;
         lives--;
         livesEl.textContent = lives;
-        if (lives <= 0) { gameOver(); return false; }
+        if (lives <= 0) gameOver();
         return false;
       }
     }
@@ -6076,6 +6111,7 @@ function update() {
   });
 
   pizzas = pizzas.filter(p => {
+    if (!running) return true; // game over earlier in this frame
     p.wobble += p.wobbleSpeed;
     p.x += Math.sin(p.wobble) * 0.7;
     p.y += p.speed;
@@ -6096,7 +6132,7 @@ function update() {
         missCount++;
         lives--;
         livesEl.textContent = lives;
-        if (lives <= 0) { gameOver(); return false; }
+        if (lives <= 0) gameOver();
         return false;
       }
     }
@@ -6104,6 +6140,7 @@ function update() {
   });
 
   salads = salads.filter(s => {
+    if (!running) return true; // game over earlier in this frame
     s.wobble += s.wobbleSpeed;
     s.x += Math.sin(s.wobble) * 0.6;
     s.y += s.speed;
@@ -6124,7 +6161,7 @@ function update() {
         missCount++;
         lives--;
         livesEl.textContent = lives;
-        if (lives <= 0) { gameOver(); return false; }
+        if (lives <= 0) gameOver();
         return false;
       }
     }
@@ -6183,9 +6220,28 @@ function draw() {
   drawFloatingTexts();
 }
 
-function loop() {
+// update() advances the game by one 60th of a second. Run it by elapsed time, not
+// once per screen refresh, or the game is twice as fast on 120Hz phones.
+const STEP_MS = 1000 / 60;
+let lastFrameTime = null, pendingMs = 0;
+
+// Without a timestamp (start / resume) this restarts the clock and steps once.
+function loop(now) {
   if (!running) return;
-  update();
+  if (now === undefined) {
+    lastFrameTime = null;
+    pendingMs = STEP_MS;
+  } else {
+    // The cap stops a long stall from being replayed all at once.
+    pendingMs += lastFrameTime === null ? STEP_MS : Math.min(now - lastFrameTime, 100);
+    lastFrameTime = now;
+  }
+  // The 1ms slack absorbs timestamp jitter on 60Hz screens.
+  while (running && pendingMs >= STEP_MS - 1) {
+    update();
+    pendingMs -= STEP_MS;
+  }
+  if (!running) return;
   draw();
   animId = requestAnimationFrame(loop);
 }
@@ -6227,6 +6283,7 @@ function showOverlay(html) {
 }
 
 function gameOver() {
+  if (!running) return;
   running = false;
   paused = false;
   cancelAnimationFrame(animId);
